@@ -21,7 +21,6 @@ permissions:
   contents: write
 
 env:
-  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   ZSTD_CLEVEL: 17
 
 jobs:
@@ -92,17 +91,25 @@ jobs:
         env:
           TAG_NAME: ${{ steps.meta.outputs.tag_name }}
           RELEASE_NAME: ${{ steps.meta.outputs.release_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "${TAG_NAME}" \
-            --draft \
-            --generate-notes \
-            --target "${GITHUB_SHA}" \
-            --title "${RELEASE_NAME}"
+          cat > "${RUNNER_TEMP}/breeze-release-notes.md" <<EOF
+          这是 Rem114/CDDA-Breeze 对 **CDDA-Breeze ${RELEASE_NAME#CDDA-Breeze }** 的社区保存与重建发行，不是原开发团队的签名发布。
+
+          - 原作与贡献者：Cataclysm: Dark Days Ahead、CDDA-Breeze 原开发团队及所有贡献者；遵循仓库 LICENSE.txt 和各组件随附的许可条款。
+          - 本次构建源码：[精确提交](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})。Windows x64 MSVC 解压即用；Android 为 ARM64 APK。
+          - Android 软件包名沿用 WhiteCloud.CDDA_Breeze，但使用本社区专属发行证书，不能直接覆盖安装原作者不同签名的版本。已有玩家请先备份并验证能恢复存档，不要直接卸载旧版。
+          - 社区 Android 签名证书 SHA-256：814f664691f36a599c74d0ffdb01bfadf5e6b08ae7b17f9355771feb8f7cb5b7。文件 SHA-256 见 SHA256SUMS.txt。
+          EOF
+          gh release create "${TAG_NAME}" --draft --notes-file "${RUNNER_TEMP}/breeze-release-notes.md" --target "${GITHUB_SHA}" --title "${RELEASE_NAME}"
 
   builds:
     name: ${{ matrix.name }}
     needs: prepare
+    outputs:
+      unsigned_sha: ${{ steps.android_handoff.outputs.sha }}
+      windows_sha: ${{ steps.windows_check.outputs.sha }}
     strategy:
       fail-fast: false
       matrix:
@@ -262,9 +269,9 @@ jobs:
           cp -r "${{ github.workspace }}/data" "${{ github.workspace }}/android/app/src/main/assets"
           cp -r "${{ github.workspace }}/gfx" "${{ github.workspace }}/android/app/src/main/assets"
 
-          printf 'keyPassword=%s\nkeyAlias=a\nstorePassword=123456\nstoreFile=%s\n' \
-            '${{ secrets.KEY_01 }}' \
-            '${{ github.workspace }}/android/a.keystore' > keystore.properties
+          # No production key or password is exposed to Gradle, NDK, build actions, or repository code.
+          test ! -e keystore.properties
+          cp "${GITHUB_WORKSPACE}/LICENSE.txt" "${GITHUB_WORKSPACE}/README.md" "${GITHUB_WORKSPACE}/VERSION.txt" app/src/main/assets/
 
           chmod +x gradlew
 
@@ -338,7 +345,49 @@ jobs:
           echo "Verified APK versionName=${APK_VERSION_NAME}, versionCode=${APK_VERSION_CODE}, nativeVersion=${EXPECTED_NATIVE_VERSION}."
           mv "${APK_PATH}" "../${OUTPUT_FILE}"
 
-      - name: 保存构建文件到Actions
+      - name: Validate Windows package and record its SHA-256
+        if: runner.os == 'Windows'
+        id: windows_check
+        shell: bash
+        env:
+          PACKAGE: CDDA-Breeze-${{ needs.prepare.outputs.version }}-${{ matrix.artifact }}-${{ needs.prepare.outputs.timestamp }}.zip
+        run: |
+          set -euo pipefail
+          python - "$PACKAGE" <<'PY'
+          import hashlib, os, sys, zipfile
+          from pathlib import Path
+          f = Path(sys.argv[1])
+          with zipfile.ZipFile(f) as z:
+              assert z.testzip() is None, "corrupt ZIP"
+              names = set(z.namelist())
+              for n in ("cataclysm-tiles.exe", "LICENSE.txt", "README.md", "VERSION.txt"): assert n in names, n
+              assert z.read("cataclysm-tiles.exe")[:2] == b"MZ"
+              assert os.environ["GITHUB_SHA"] in z.read("VERSION.txt").decode("utf-8-sig")
+              assert not any(n.lower().endswith((".keystore", ".jks", ".p12", "keystore.properties")) for n in names)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out: print("sha=" + hashlib.sha256(f.read_bytes()).hexdigest(), file=out)
+          PY
+
+      - name: Stage unsigned APK from this exact run
+        if: ${{ inputs.publish && runner.os == 'Linux' }}
+        id: android_handoff
+        shell: bash
+        env:
+          PACKAGE: CDDA-Breeze-${{ needs.prepare.outputs.version }}-${{ matrix.artifact }}-${{ needs.prepare.outputs.timestamp }}.apk
+        run: |
+          set -euo pipefail
+          mkdir unsigned-breeze
+          cp "$PACKAGE" unsigned-breeze/app-unsigned.apk
+          echo "sha=$(sha256sum unsigned-breeze/app-unsigned.apk | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache unsigned APK for isolated signing
+        if: ${{ inputs.publish && runner.os == 'Linux' }}
+        uses: actions/cache/save@v4
+        with:
+          path: unsigned-breeze
+          key: breeze-release-unsigned-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+
+      - name: 保存测试构建到 Actions（正式发布使用 Release）
+        if: ${{ !inputs.publish }}
         uses: actions/upload-artifact@v4
         with:
           name: CDDA-Breeze-${{ needs.prepare.outputs.version }}-${{ matrix.artifact }}-${{ needs.prepare.outputs.timestamp }}
@@ -346,30 +395,101 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: 上传正式发布文件
-        if: ${{ inputs.publish }}
+      - name: 上传已核验的 Windows 包到本次草稿
+        if: ${{ inputs.publish && runner.os == 'Windows' }}
         shell: bash
         env:
           TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
           ASSET_PATH: CDDA-Breeze-${{ needs.prepare.outputs.version }}-${{ matrix.artifact }}-${{ needs.prepare.outputs.timestamp }}.${{ matrix.ext }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test -f "${ASSET_PATH}"
-          gh release upload "${TAG_NAME}" "${ASSET_PATH}" --clobber
+          gh release upload "${TAG_NAME}" "${ASSET_PATH}"
 
   finalize:
-    name: 发布正式版本
-    needs:
-      - prepare
-      - builds
-    if: ${{ inputs.publish }}
+    name: 独立签名并验证，双平台齐全后发布
+    needs: [prepare, builds]
+    if: ${{ inputs.publish && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+      VER: ${{ needs.prepare.outputs.version }}
+      VCODE: ${{ needs.prepare.outputs.version_code }}
+      WINDOWS_ZIP: CDDA-Breeze-${{ needs.prepare.outputs.version }}-windows-tiles-x64-msvc-${{ needs.prepare.outputs.timestamp }}.zip
+      FINAL_APK: CDDA-Breeze-${{ needs.prepare.outputs.version }}-android-arm64-${{ needs.prepare.outputs.timestamp }}.apk
+      EXPECT_UNSIGNED: ${{ needs.builds.outputs.unsigned_sha }}
+      EXPECT_WINDOWS: ${{ needs.builds.outputs.windows_sha }}
+      CERT_SHA256: 814f664691f36a599c74d0ffdb01bfadf5e6b08ae7b17f9355771feb8f7cb5b7
     steps:
-      - name: 将草稿发布公开
-        env:
-          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+      # Deliberately do not check out source or execute any project code in the signing job.
+      - uses: actions/cache/restore@v4
+        with:
+          path: unsigned-breeze
+          key: breeze-release-unsigned-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          fail-on-cache-miss: true
+      - name: Validate exact unsigned artifact, package ID and ABI
+        shell: bash
         run: |
-          gh release edit "${TAG_NAME}" --draft=false --repo "${GITHUB_REPOSITORY}"
+          set -euo pipefail
+          test -f unsigned-breeze/app-unsigned.apk && test ! -L unsigned-breeze/app-unsigned.apk
+          [[ "$EXPECT_UNSIGNED" =~ ^[a-f0-9]{64}$ && "$EXPECT_WINDOWS" =~ ^[a-f0-9]{64}$ ]]
+          printf "%s  %s\n" "$EXPECT_UNSIGNED" unsigned-breeze/app-unsigned.apk | sha256sum --check --strict
+          BT="$(find "$ANDROID_SDK_ROOT/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1 | xargs dirname)"
+          test -x "$BT/aapt" && test -x "$BT/zipalign"
+          printf "ANDROID_TOOLS=%s\n" "$BT" >> "$GITHUB_ENV"
+          "$BT/aapt" dump badging unsigned-breeze/app-unsigned.apk > "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='WhiteCloud.CDDA_Breeze'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "versionName='$VER'" "$RUNNER_TEMP/apk-badging.txt" | grep -F "versionCode='$VCODE'"
+          grep -Eq "^native-code:[[:space:]]+'arm64-v8a'[[:space:]]*$" "$RUNNER_TEMP/apk-badging.txt"
+          unzip -Z1 unsigned-breeze/app-unsigned.apk > "$RUNNER_TEMP/apk-entries.txt"
+          grep -Fx "assets/LICENSE.txt" "$RUNNER_TEMP/apk-entries.txt"
+          if grep -Ei "(\.keystore|\.jks|\.p12|keystore\.properties)$" "$RUNNER_TEMP/apk-entries.txt"; then exit 1; fi
+          "$BT/zipalign" -f -p 4 unsigned-breeze/app-unsigned.apk "$RUNNER_TEMP/app-aligned.apk"
+      - name: Sign with the dedicated community release certificate
+        shell: bash
+        env:
+          KEY_B64: ${{ secrets.BREEZE_COMMUNITY_P12_B64 }}
+          SIGN_PASS: ${{ secrets.BREEZE_COMMUNITY_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$KEY_B64" && test -n "$SIGN_PASS"
+          KEYFILE="$(mktemp "${RUNNER_TEMP}/community-XXXXXXXX.p12")"
+          trap 'rm -f "$KEYFILE"' EXIT
+          printf "%s" "$KEY_B64" | base64 --decode > "$KEYFILE"
+          unset KEY_B64
+          "$ANDROID_TOOLS/apksigner" sign --ks "$KEYFILE" --ks-type PKCS12 --ks-key-alias breeze-community --ks-pass env:SIGN_PASS --key-pass env:SIGN_PASS --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --out "$FINAL_APK" "$RUNNER_TEMP/app-aligned.apk"
+      - name: Verify certificate, both packages, and release assets before publication
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          "$ANDROID_TOOLS/apksigner" verify --verbose --print-certs "$FINAL_APK" | tee "$RUNNER_TEMP/signature.txt"
+          grep -F "Verified using v2 scheme (APK Signature Scheme v2): true" "$RUNNER_TEMP/signature.txt"
+          grep -F "Verified using v3 scheme (APK Signature Scheme v3): true" "$RUNNER_TEMP/signature.txt"
+          grep -Fxi "Signer #1 certificate SHA-256 digest: $CERT_SHA256" "$RUNNER_TEMP/signature.txt"
+          "$ANDROID_TOOLS/zipalign" -c -p 4 "$FINAL_APK"
+          gh release download "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$WINDOWS_ZIP"
+          printf "%s  %s\n" "$EXPECT_WINDOWS" "$WINDOWS_ZIP" | sha256sum --check --strict
+          sha256sum "$WINDOWS_ZIP" "$FINAL_APK" | tee SHA256SUMS.txt
+          gh release upload "$TAG_NAME" "$FINAL_APK" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
+          gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > "$RUNNER_TEMP/assets.json"
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          meta=json.loads((Path(os.environ["RUNNER_TEMP"])/"assets.json").read_text())
+          assert meta["isDraft"], "expected private draft"
+          expected={os.environ["WINDOWS_ZIP"],os.environ["FINAL_APK"],"SHA256SUMS.txt"}
+          assert {a["name"] for a in meta["assets"]}==expected, "unexpected asset set"
+          for a in meta["assets"]:
+              f=Path(a["name"]); assert a["size"]==f.stat().st_size and a["state"]=="uploaded", a["name"]
+              if a.get("digest"): assert a["digest"]=="sha256:"+hashlib.sha256(f.read_bytes()).hexdigest(),a["name"]
+          PY
+          gh release edit "$TAG_NAME" --draft=false --repo "$GITHUB_REPOSITORY"
 
   cleanup:
     name: 清理失败的草稿发布
@@ -381,6 +501,7 @@ jobs:
     steps:
       - name: 删除失败的草稿和标签
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
         run: |
           set -euo pipefail

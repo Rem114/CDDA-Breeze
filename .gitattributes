@@ -37,3 +37,5 @@
 *.png     binary
 *.ttf     binary
 
+# Do not redistribute the legacy upstream keystore in generated source archives.
+/android/a.keystore export-ignore
