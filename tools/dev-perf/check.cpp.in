@@ -103,7 +103,10 @@ static std::pair<string,int> run(bool old, const Repl &m) {
 }
 int main(){
     const auto A=itype_id("A"), B=itype_id("B"), C=itype_id("C");
-    for(const Repl &m:std::vector<Repl>{{},{{A,C}},{{A,B},{B,B}},{{A,B},{B,C}},{{A,B},{B,A}}){
+    const std::vector<Repl> maps = {
+        Repl{}, Repl{{A,C}}, Repl{{A,B},{B,B}}, Repl{{A,B},{B,C}}, Repl{{A,B},{B,A}}
+    };
+    for(const Repl &m : maps){
         const auto slow=run(true,m),fast=run(false,m);
         assert(slow.first==fast.first && fast.second<slow.second);
         if(!breeze_requires_legacy_walk(m)) assert(fast.second==0);
