@@ -15,6 +15,7 @@
 
 #include "auto_pickup.h"
 #include "avatar.h"
+#include "breeze_load_timer.h"
 #include "cata_scope_helpers.h"
 #include "cata_utility.h"
 #include "catacharset.h"
@@ -1202,6 +1203,11 @@ bool main_menu::opening_screen()
         }
     }
     return true;
+}
+
+bool main_menu::start_prepared_evac_probe()
+{
+    return breeze_load_timer::evac_probe_armed() && g->start_game();
 }
 
 bool main_menu::new_character_tab()

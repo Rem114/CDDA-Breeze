@@ -39,6 +39,7 @@ class breeze_load_timer
     public:
         struct evac_test_finished {};
         static void reset_first_input() { first_input_armed_ = false; }
+        static bool evac_probe_armed() { return evac_poll_ == 1; }
         static void begin_evac_probe() {
             evac_origin_ = clock::now();
             evac_poll_ = 1;

@@ -535,7 +535,7 @@ int main( int argc, const char *argv[] )
             const auto create_end = clock::now();
             rng_set_engine_seed( evac_seed );
             breeze_load_timer::begin_evac_probe();
-            if( !g->start_game() ) {
+            if( !main_menu::start_prepared_evac_probe() ) {
                 return 1;
             }
             try {

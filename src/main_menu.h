@@ -19,6 +19,9 @@ class main_menu
         main_menu() : ctxt( "MAIN_MENU", keyboard_mode::keychar ) { }
         // Shows the main menu and returns whether a game was started or not
         bool opening_screen();
+        // Main-menu-only access to the private new-game entry, after the isolated
+        // benchmark driver has prepared its own world and explicitly armed its probe.
+        static bool start_prepared_evac_probe();
 
         static std::string queued_world_to_load;
         static std::string queued_save_id_to_load;
