@@ -2,6 +2,7 @@
 #ifndef CATA_SRC_LOADING_UI_H
 #define CATA_SRC_LOADING_UI_H
 
+#include <chrono>
 #include <iosfwd>
 #include <memory>
 #include <string>
@@ -17,6 +18,7 @@ class loading_ui
         std::unique_ptr<ui_adaptor> ui;
         std::unique_ptr<background_pane> ui_background;
 
+        std::chrono::steady_clock::time_point next_redraw{};
         void init();
     public:
         explicit loading_ui( bool display );

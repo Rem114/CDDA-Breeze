@@ -47,6 +47,7 @@
 #include "bionics.h"
 #include "bodygraph.h"
 #include "bodypart.h"
+#include "breeze_load_timer.h"
 #include "butchery_requirements.h"
 #include "cached_options.h"
 #include "cata_assert.h"
@@ -791,6 +792,7 @@ void game::reenter_fullscreen()
  */
 void game::setup()
 {
+    breeze_load_timer perf( "world_setup" );
     loading_ui ui( true );
     {
         background_pane background;
@@ -801,7 +803,9 @@ void game::setup()
 
         load_core_data( ui );
     }
+    perf.mark( "core_data" );
     load_world_modfiles( ui );
+    perf.mark( "mods_and_finalization" );
     // Panel manager needs JSON data to be loaded before init
     panel_manager::get_manager().init();
 
@@ -902,6 +906,7 @@ static void grant_mid_autumn_gift_if_eligible( avatar &you )
 
 bool game::start_game()
 {
+    breeze_load_timer perf( "new_game" );
     if( !gamemode ) {
         gamemode = std::make_unique<special_game>();
     }
@@ -934,6 +939,7 @@ bool game::start_game()
                                       u.start_location.obj();
     tripoint_abs_omt omtstart = overmap::invalid_tripoint;
     const bool select_starting_city = get_option<bool>( "SELECT_STARTING_CITY" );
+    perf.mark( "world_prep" );
     do {
         if( select_starting_city ) {
             if( !u.starting_city.has_value() ) {
@@ -955,6 +961,7 @@ bool game::start_game()
         }
     } while( omtstart == overmap::invalid_tripoint );
 
+    perf.mark( "find_spawn_overmap" );
     start_loc.prepare_map( omtstart );
 
     if( scen->has_map_extra() ) {
@@ -966,7 +973,9 @@ bool game::start_game()
     tripoint_abs_sm lev = project_to<coords::sm>( omtstart );
     // The player is centered in the map, but lev[xyz] refers to the top left point of the map
     lev -= point( HALF_MAPSIZE, HALF_MAPSIZE );
+    perf.mark( "prepare_start_map" );
     load_map( lev, /*pump_events=*/true );
+    perf.mark( "load_reality_bubble" );
 
     int level = m.get_abs_sub().z();
     u.setpos( m.getlocal( project_to<coords::ms>( omtstart ) ) );
@@ -1140,6 +1149,7 @@ bool game::start_game()
 
     effect_on_conditions::load_new_character( u );
     grant_mid_autumn_gift_if_eligible( u );
+    perf.mark( "placement_and_spawn" );
     return true;
 }
 
@@ -2850,6 +2860,7 @@ bool game::load( const std::string &world )
 
 bool game::load( const save_t &name )
 {
+    breeze_load_timer perf( "load_save" );
     background_pane background;
     static_popup popup;
     popup.message( "%s", _( "Please wait…\nLoading the save…" ) );
@@ -2870,8 +2881,10 @@ bool game::load( const save_t &name )
         return false;
     }
 
+    perf.mark( "master_and_character" );
     u.load_map_memory();
     u.get_avatar_diary()->load();
+    perf.mark( "map_memory_and_diary" );
 
     const cata_path log_filename = worldpath / ( name.base_path() + SAVE_EXTENSION_LOG );
     read_from_file_optional( log_filename.get_unrelative_path(), [this]( std::istream & is ) {

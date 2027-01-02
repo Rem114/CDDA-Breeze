@@ -1,0 +1,91 @@
+name: Dev load performance (no release)
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'src/**'
+      - 'tools/dev-perf/**'
+      - '.github/workflows/dev-load-perf.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dev-load-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/item_group.cpp
+            /src/breeze_perf_helpers.h
+            /src/breeze_load_timer.h
+            /tools/dev-perf/
+      - run: python3 tools/dev-perf/run.py
+
+  windows:
+    if: github.ref == 'refs/heads/dev'
+    needs: regression
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      VCPKG_BINARY_SOURCES: clear
+      VCPKG_COMMIT_ID: f6672d8e480ccdecddfad3fd1b838ba369ffe6cd
+    steps:
+      # Only source/build recipes, app icon and manifest; no audio, archives,
+      # prior releases, history checkout, translation bundles, or signing files.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/
+            /msvc-full-features/
+            /.github/vcpkg_triplets/
+            /data/cataicon.ico
+            /data/application_manifest.xml
+            /LICENSE.txt
+      - uses: lukka/get-cmake@f176ccd3f28bda569c43aae4894f06b2435a3375
+        with:
+          cmakeVersion: 3.31.6
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgDirectory: '${{ runner.workspace }}/b/vcpkg'
+          vcpkgGitCommitId: '${{ env.VCPKG_COMMIT_ID }}'
+      - run: vcpkg integrate install --vcpkg-root '${{ runner.workspace }}\b\vcpkg'
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: msvc-full-features/vcpkg_installed/
+          key: vcpkg-${{ hashFiles('msvc-full-features/vcpkg.json') }}-${{ hashFiles('.github/vcpkg_triplets/x64-windows-static.cmake') }}-f6672d8e480ccdecddfad3fd1b838ba369ffe6cd
+      - name: Build dev executable only
+        env:
+          VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}\.github\vcpkg_triplets
+        shell: pwsh
+        run: |
+          Set-Content src/version.h -Encoding ascii -Value ('#define VERSION "CDDA-Breeze-12.9.0-dev-' + $env:GITHUB_SHA.Substring(0,8) + '"')
+          msbuild -m -p:Configuration=Release -p:Platform=x64 -target:Cataclysm-vcpkg-static msvc-full-features\Cataclysm-vcpkg-static.sln
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path -LiteralPath cataclysm-tiles.exe)) { throw 'Missing executable' }
+          $h = (Get-FileHash cataclysm-tiles.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content SHA256SUMS.txt -Encoding ascii -Value "$h  cataclysm-tiles.exe"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: CDDA-Breeze-dev-win-x64-${{ github.sha }}
+          path: |
+            cataclysm-tiles.exe
+            LICENSE.txt
+            SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error

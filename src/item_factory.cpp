@@ -1,4 +1,5 @@
 #include "item_factory.h"
+#include "breeze_perf_helpers.h"
 
 #include <algorithm>
 #include <array>
@@ -1301,7 +1302,7 @@ void Item_factory::finalize_item_blacklist()
         }
 
         for( std::pair<const item_group_id, std::unique_ptr<Item_spawn_data>> &g : m_template_groups ) {
-            g.second->remove_item( candidate->first );
+            g.second->remove_item( candidate->first, /*follow_named=*/false );
         }
 
         // remove any blacklisted items from requirements
@@ -1352,9 +1353,14 @@ void Item_factory::finalize_item_blacklist()
         }
         replacements[migrate.first] = valid->replace;
     }
-    // Replace items in item template groups
-    for( std::pair<const item_group_id, std::unique_ptr<Item_spawn_data>> &g : m_template_groups ) {
-        g.second->replace_items( replacements );
+    // Independent (one-hop) substitutions are idempotent across repeated visits.
+    // A mod can define A->B->C. Preserve its original order/multiplicity exactly
+    // rather than changing migrations or applying a multi-hop mapping eagerly.
+    const bool chained = breeze_requires_legacy_walk( replacements );
+    if( !replacements.empty() ) {
+        for( auto &group : m_template_groups ) {
+            group.second->replace_items( replacements, /*follow_named=*/chained );
+        }
     }
     // Replace templates in recipe/part/etc. requirements
     for( const std::pair<const requirement_id, requirement_data> &r : requirement_data::all() ) {

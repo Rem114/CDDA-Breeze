@@ -1,4 +1,5 @@
 #include "init.h"
+#include "breeze_load_timer.h"
 
 #include <cstddef>
 #include <memory>
@@ -663,6 +664,7 @@ void DynamicDataLoader::finalize_loaded_data()
 
 void DynamicDataLoader::finalize_loaded_data( loading_ui &ui )
 {
+    breeze_load_timer perf( "finalize" );
     cata_assert( !finalized && "Can't finalize the data twice." );
     cata_assert( !stream_cache && "Expected stream cache to be null before finalization" );
 
@@ -748,6 +750,7 @@ void DynamicDataLoader::finalize_loaded_data( loading_ui &ui )
     ui.show();
     for( const named_entry &e : entries ) {
         e.second();
+        perf.mark( e.first.c_str() );
         ui.proceed();
     }
 
@@ -757,6 +760,7 @@ void DynamicDataLoader::finalize_loaded_data( loading_ui &ui )
 
 void DynamicDataLoader::check_consistency( loading_ui &ui )
 {
+    breeze_load_timer perf( "verify" );
     ui.new_context( _( "Verifying" ) );
 
     using named_entry = std::pair<std::string, std::function<void()>>;
@@ -851,6 +855,7 @@ void DynamicDataLoader::check_consistency( loading_ui &ui )
     ui.show();
     for( const named_entry &e : entries ) {
         e.second();
+        perf.mark( e.first.c_str() );
         ui.proceed();
     }
 }

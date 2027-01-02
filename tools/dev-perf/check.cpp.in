@@ -1,0 +1,133 @@
+// Narrow regression harness. The six mutation method bodies below are inserted
+// from the production TU (run.py). The small fixture supplies only their
+// dependencies; the real MSVC application is independently built and smoke-tested.
+#include "breeze_perf_helpers.h"
+#include "breeze_load_timer.h"
+#include <cassert>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <unordered_map>
+#include <utility>
+using std::string;
+struct itype_id {
+    string value;
+    explicit itype_id( string s = {} ) : value( std::move( s ) ) {}
+    const string &str() const { return value; }
+    bool operator==( const itype_id &o ) const { return value == o.value; }
+    bool operator!=( const itype_id &o ) const { return !(*this == o); }
+};
+namespace std { template<> struct hash<itype_id> {
+    size_t operator()( const itype_id &x ) const { return hash<string>{}( x.value ); }
+}; }
+using item_group_id = string;
+using Repl = std::unordered_map<itype_id, itype_id>;
+struct Item_spawn_data {
+    int prob = 3;
+    int get_probability( bool ) const { return prob; }
+    virtual ~Item_spawn_data() = default;
+    virtual bool remove_item( const itype_id &, bool = true ) = 0;
+    virtual void replace_items( const Repl &, bool = true ) = 0;
+    virtual string snapshot() const = 0;
+};
+using Ptr = std::unique_ptr<Item_spawn_data>;
+struct Item_modifier {
+    Ptr ammo, container, contents;
+    bool remove_item( const itype_id &, bool = true );
+    void replace_items( const Repl &, bool = true ) const;
+};
+struct Single_item_creator : Item_spawn_data {
+    enum Type { S_ITEM_GROUP, S_ITEM, S_NONE };
+    Type type; string id;
+    std::optional<Item_modifier> modifier;
+    Single_item_creator( string n, Type t ) : type( t ), id( std::move( n ) ) {}
+    bool remove_item( const itype_id &, bool = true ) override;
+    void replace_items( const Repl &, bool = true ) override;
+    string snapshot() const override {
+        string s = std::to_string(type) + ":" + id;
+        if( modifier ) for( auto p : {modifier->ammo.get(), modifier->container.get(), modifier->contents.get()} )
+            s += "/" + (p ? p->snapshot() : "_");
+        return s;
+    }
+};
+struct Item_group : Item_spawn_data {
+    using prop_list = std::vector<Ptr>;
+    prop_list items; int sum_prob = 0;
+    void add(Ptr p) { sum_prob += p->prob; items.push_back(std::move(p)); }
+    bool remove_item( const itype_id &, bool = true ) override;
+    void replace_items( const Repl &, bool = true ) override;
+    string snapshot() const override {
+        string s = "[" + std::to_string(sum_prob);
+        for(const auto &p : items) s += "," + p->snapshot();
+        return s + "]";
+    }
+};
+struct Registry {
+    std::map<string, Item_group> named;
+    int lookups = 0;
+    Item_spawn_data *get_group( const string &id ) {
+        ++lookups;
+        const auto x = named.find(id); return x == named.end() ? nullptr : &x->second;
+    }
+};
+static Registry *item_controller;
+// PRODUCTION_METHODS
+static Ptr leaf(const string &s, bool ref = false) {
+    return std::make_unique<Single_item_creator>(s, ref ? Single_item_creator::S_ITEM_GROUP : Single_item_creator::S_ITEM);
+}
+static Registry graph() {
+    Registry r;
+    auto &root = r.named["root"];
+    for(int k=0;k<24;++k) root.add(leaf("shared", true));
+    root.add(leaf("missing",true));
+    auto &sub = r.named["shared"]; sub.add(leaf("bad")); sub.add(leaf("A")); sub.add(leaf("B"));
+    auto nested = std::make_unique<Item_group>();
+    nested->add(leaf("bad")); nested->add(leaf("A"));
+    root.add(std::move(nested));
+    auto mod = std::make_unique<Single_item_creator>("A", Single_item_creator::S_ITEM);
+    mod->modifier.emplace(); mod->modifier->ammo = leaf("bad");
+    mod->modifier->contents = leaf("A"); mod->modifier->container = leaf("shared",true);
+    root.add(std::move(mod)); auto drop = std::make_unique<Single_item_creator>("keep", Single_item_creator::S_ITEM);
+    drop->modifier.emplace(); drop->modifier->container=leaf("bad"); root.add(std::move(drop));
+    return r;
+}
+static std::pair<string,int> run(bool old, const Repl &m) {
+    auto r = graph(); item_controller=&r;
+    for(auto &x:r.named) x.second.remove_item(itype_id("bad"), old);
+    for(auto &x:r.named) x.second.replace_items(m, old || breeze_requires_legacy_walk(m));
+    string s; for(const auto &x:r.named) s += x.first + x.second.snapshot();
+    return {s,r.lookups};
+}
+int main(){
+    const auto A=itype_id("A"), B=itype_id("B"), C=itype_id("C");
+    for(const Repl &m:std::vector<Repl>{{},{{A,C}},{{A,B},{B,B}},{{A,B},{B,C}},{{A,B},{B,A}}){
+        const auto slow=run(true,m),fast=run(false,m);
+        assert(slow.first==fast.first && fast.second<slow.second);
+        if(!breeze_requires_legacy_walk(m)) assert(fast.second==0);
+    }
+    assert(breeze_requires_legacy_walk(Repl{{A,B},{B,C}}));
+    // Default single-group edits must still descend into named children.
+    auto r=graph(); item_controller=&r; r.named["root"].remove_item(itype_id("bad"));
+    assert(r.named["shared"].snapshot().find("bad")==string::npos);
+    r.named["root"].replace_items(Repl{{A,C}});
+    assert(r.named["shared"].snapshot().find(":A")==string::npos);
+    // Same search order, candidates and selected result with the same RNG seed.
+    for(int mode=0;mode<4;++mode){
+        std::vector<int> ref,out; int calls=0; breeze_terrain_match_cache cache(31);
+        for(int n=0;n<680400;++n){
+            int id=n%31;auto test=[&](){return (id+mode)%7==0;};
+            if(test())ref.push_back(n);
+            if(cache.get(id,[&](){++calls;return test();})) out.push_back(n);
+        }
+        assert(calls==31 && ref==out);
+        std::mt19937 a(123),b(123); std::uniform_int_distribution<size_t> pick(0,out.size()-1);
+        assert(ref[pick(a)]==out[pick(b)]);
+        assert(cache.get(-1,[]{return true;}) && !cache.get(84,[]{return false;}));
+    }
+    breeze_load_timer t("test");t.mark("done");
+    std::cout<<"PASS: production item mutation bodies; 5 migration maps; named/inline/modifier/drop weights; "
+                "standalone edits; candidate order, RNG, invalid IDs. 680400 probes -> 31 predicate calls per synthetic search.\n";
+}

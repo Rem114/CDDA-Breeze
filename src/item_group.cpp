@@ -295,10 +295,10 @@ void Single_item_creator::check_consistency(bool actually_spawn) const
         !container_item) ? false : actually_spawn);
 }
 
-bool Single_item_creator::remove_item( const itype_id &itemid )
+bool Single_item_creator::remove_item( const itype_id &itemid, bool follow_named )
 {
     if( modifier ) {
-        if( modifier->remove_item( itemid ) ) {
+        if( modifier->remove_item( itemid, follow_named ) ) {
             type = S_NONE;
             return true;
         }
@@ -308,30 +308,30 @@ bool Single_item_creator::remove_item( const itype_id &itemid )
             type = S_NONE;
             return true;
         }
-    } else if( type == S_ITEM_GROUP ) {
+    } else if( type == S_ITEM_GROUP && follow_named ) {
         Item_spawn_data *isd = item_controller->get_group( item_group_id( id ) );
         if( isd != nullptr ) {
-            isd->remove_item( itemid );
+            isd->remove_item( itemid, follow_named );
         }
     }
     return type == S_NONE;
 }
 
 void Single_item_creator::replace_items( const std::unordered_map<itype_id, itype_id>
-        &replacements )
+        &replacements, bool follow_named )
 {
     if( modifier ) {
-        modifier->replace_items( replacements );
+        modifier->replace_items( replacements, follow_named );
     }
     if( type == S_ITEM ) {
         auto it = replacements.find( itype_id( id ) );
         if( it != replacements.end() ) {
             id = it->second.str();
         }
-    } else if( type == S_ITEM_GROUP ) {
+    } else if( type == S_ITEM_GROUP && follow_named ) {
         Item_spawn_data *isd = item_controller->get_group( item_group_id( id ) );
         if( isd != nullptr ) {
-            isd->replace_items( replacements );
+            isd->replace_items( replacements, follow_named );
         }
     }
 }
@@ -606,15 +606,15 @@ void Item_modifier::check_consistency( const std::string &context ) const
     }
 }
 
-bool Item_modifier::remove_item( const itype_id &itemid )
+bool Item_modifier::remove_item( const itype_id &itemid, bool follow_named )
 {
     if( ammo != nullptr ) {
-        if( ammo->remove_item( itemid ) ) {
+        if( ammo->remove_item( itemid, follow_named ) ) {
             ammo.reset();
         }
     }
     if( container != nullptr ) {
-        if( container->remove_item( itemid ) ) {
+        if( container->remove_item( itemid, follow_named ) ) {
             container.reset();
             return true;
         }
@@ -622,17 +622,18 @@ bool Item_modifier::remove_item( const itype_id &itemid )
     return false;
 }
 
-void Item_modifier::replace_items( const std::unordered_map<itype_id, itype_id> &replacements )
+void Item_modifier::replace_items( const std::unordered_map<itype_id, itype_id> &replacements,
+                               bool follow_named )
 const
 {
     if( ammo ) {
-        ammo->replace_items( replacements );
+        ammo->replace_items( replacements, follow_named );
     }
     if( container ) {
-        container->replace_items( replacements );
+        container->replace_items( replacements, follow_named );
     }
     if( contents ) {
-        contents->replace_items( replacements );
+        contents->replace_items( replacements, follow_named );
     }
 }
 
@@ -789,10 +790,10 @@ int Item_spawn_data::get_probability( bool skip_event_check ) const
     return 0;
 }
 
-bool Item_group::remove_item( const itype_id &itemid )
+bool Item_group::remove_item( const itype_id &itemid, bool follow_named )
 {
     for( prop_list::iterator a = items.begin(); a != items.end(); ) {
-        if( ( *a )->remove_item( itemid ) ) {
+        if( ( *a )->remove_item( itemid, follow_named ) ) {
             sum_prob -= ( *a )->get_probability( true );
             a = items.erase( a );
         } else {
@@ -802,10 +803,11 @@ bool Item_group::remove_item( const itype_id &itemid )
     return items.empty();
 }
 
-void Item_group::replace_items( const std::unordered_map<itype_id, itype_id> &replacements )
+void Item_group::replace_items( const std::unordered_map<itype_id, itype_id> &replacements,
+                               bool follow_named )
 {
     for( const std::unique_ptr<Item_spawn_data> &elem : items ) {
-        elem->replace_items( replacements );
+        elem->replace_items( replacements, follow_named );
     }
 }
 

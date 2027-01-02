@@ -60,7 +60,12 @@ void loading_ui::init()
 
 void loading_ui::proceed()
 {
+    if( !menu ) {
+        return;
+    }
     init();
+    const bool last = !menu->entries.empty() && menu->selected >= 0 &&
+                      static_cast<size_t>( menu->selected + 1 ) == menu->entries.size();
 
     if( menu != nullptr && !menu->entries.empty() ) {
         if( menu->selected >= 0 && menu->selected < static_cast<int>( menu->entries.size() ) ) {
@@ -73,7 +78,13 @@ void loading_ui::proceed()
         }
     }
 
-    show();
+    // State and events always advance; only intermediate visual frames are coalesced.
+    // The explicit show() at the start of a phase and the final entry are never skipped.
+    if( last || std::chrono::steady_clock::now() >= next_redraw ) {
+        show();
+    } else {
+        inp_mngr.pump_events();
+    }
 }
 
 void loading_ui::show()
@@ -83,6 +94,7 @@ void loading_ui::show()
     if( menu != nullptr ) {
         ui_manager::redraw();
         refresh_display();
+        next_redraw = std::chrono::steady_clock::now() + std::chrono::milliseconds( 100 );
         inp_mngr.pump_events();
     }
 }

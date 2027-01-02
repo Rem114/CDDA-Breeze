@@ -22,6 +22,7 @@
 #include "avatar.h"
 #include "assign.h"
 #include "cached_options.h"
+#include "breeze_perf_helpers.h"
 #include "cata_assert.h"
 #include "cata_utility.h"
 #include "cata_views.h"
@@ -3938,12 +3939,20 @@ tripoint_om_omt overmap::find_random_omt( const std::pair<std::string, ot_match_
         std::optional<city> target_city ) const
 {
     const bool check_nearest_city = target_city.has_value();
+    // Match by terrain type once per search, not per square (including all Z levels).
+    // Keep the original traversal order and random_entry call for identical seeded picks.
+    breeze_terrain_match_cache matches( overmap_terrains::get_all().size() );
+    const auto terrain_matches = [&]( const oter_id &terrain ) {
+        return matches.get( terrain.to_i(), [&]() {
+            return is_ot_match( target.first, terrain, target.second );
+        } );
+    };
     std::vector<tripoint_om_omt> valid;
     for( int i = 0; i < OMAPX; i++ ) {
         for( int j = 0; j < OMAPY; j++ ) {
             for( int k = -OVERMAP_DEPTH; k <= OVERMAP_HEIGHT; k++ ) {
                 tripoint_om_omt p( i, j, k );
-                if( is_ot_match( target.first, ter( p ), target.second ) ) {
+                if( terrain_matches( ter( p ) ) ) {
                     if( !check_nearest_city || get_nearest_city( p ) == target_city.value() ) {
                         valid.push_back( p );
                     }
