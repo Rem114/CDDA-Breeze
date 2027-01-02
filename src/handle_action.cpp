@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "action.h"
+#include "breeze_load_timer.h"
 #include "achievement.h"
 #include "activity_actor_definitions.h"
 #include "activity_type.h"
@@ -520,6 +521,16 @@ input_context game::get_player_input(std::string& action)
     const auto& visibility_cache = map_cache.visibility_cache;
 
     user_turn current_turn;
+    const auto input_poll = [&]() {
+        if( uquit != QUIT_WATCH ) {
+            breeze_load_timer::note_first_input();
+            if( breeze_load_timer::submit_evac_pause() ) {
+                action = "pause"; // Drive the usual action dispatcher only in the opt-in test.
+                return false;
+            }
+        }
+        return handle_view_input( ctxt, action );
+    };
 
     if (use_animation) {
         const int TOTAL_VIEW = MAX_VIEW_DISTANCE * 2 + 1;
@@ -653,13 +664,13 @@ input_context game::get_player_input(std::string& action)
             }
 
             ui_manager::redraw_invalidated();
-        } while (handle_view_input(ctxt, action) && uquit != QUIT_WATCH
+        } while (input_poll() && uquit != QUIT_WATCH
             && (action != "TIMEOUT" || !current_turn.has_timeout_elapsed()));
         ctxt.reset_timeout();
     }
     else {
         ctxt.set_timeout(125);
-        while (handle_view_input(ctxt, action)) {
+        while (input_poll()) {
             if (action == "TIMEOUT" && current_turn.has_timeout_elapsed()) {
                 break;
             }

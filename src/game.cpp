@@ -792,6 +792,7 @@ void game::reenter_fullscreen()
  */
 void game::setup()
 {
+    breeze_load_timer::reset_first_input();
     breeze_load_timer perf( "world_setup" );
     loading_ui ui( true );
     {
@@ -1150,6 +1151,7 @@ bool game::start_game()
     effect_on_conditions::load_new_character( u );
     grant_mid_autumn_gift_if_eligible( u );
     perf.mark( "placement_and_spawn" );
+    perf.expect_first_input();
     return true;
 }
 

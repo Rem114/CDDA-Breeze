@@ -17,3 +17,12 @@
 ### 致谢
 
 设计参考 Cataclysm: Bright Nights 的 [物品组重复遍历](https://github.com/cataclysmbn/Cataclysm-BN/pull/10883) 与 [加载画面限频](https://github.com/cataclysmbn/Cataclysm-BN/pull/10923)（scarf005 及贡献者）。微风保留原项目署名和 LICENSE.txt；这里按微风已有的 FlexBuffers、命名组与地图接口实现，未引入 BN 模组、素材或音乐。
+
+## 第二轮：同一 EXE 的因子对照
+
+- `BREEZE_DEV_LOAD_PATH=legacy|map|recipe|both`。legacy 是第一轮 dev 算法；map 仅启用此轮的 ASCII 图例缓存；recipe 仅启用此轮不重复材料和嵌套配方目录的快路径；both（默认）同时启用。未知名称按 legacy 处理。普通运行不使用审查模式。
+- 非空、完全由 0x20–0x7e 构成的地图行才按单字节宽度处理；缓存只在同一定型过程、同一张已解析图例中有效。Unicode、组合字符、控制符和空行走原来的分字逻辑。不改变放置顺序、片段权重、范围、错误行列或 RNG。
+- 当材料组完全独立时，配方展开本来就只生成一个有序备选；直接保留原工具去重规则、品质、材料顺序、数量和可回收标志。复杂、空组或无法证明的组合仍由原算法处理。嵌套配方的成员索引不改变缺失项警告顺序。
+- 验收时单独设 `BREEZE_DEV_LOAD_AUDIT=1`、路径 both，配合 `--check-mods dda`。它比较优化格子的原始 Unicode 分字与原图例指针、核对每个快路径配方与真实旧展开、旧嵌套成员查找。失败抛错，不把审查耗时计入常规 A/B。
+- `BREEZE_LOAD_PROFILE=1` 还会拆开 mapgen_defs、craft_recipes、uncraft_recipes、recipe_registry（嵌套计时勿相加）。正常互动开局成功返回后，首次到达游戏内输入轮询会额外标记 new_game / first_input_poll。
+- 可选开发验收入口：仅在**一次性测试副本**（工作目录有文件 `BREEZE-BENCH-SANDBOX`）执行 `cataclysm-tiles.exe --dev-bench-evac run-a 424242`。每个 ID 只用一次，拒绝既有目录，不会读玩家存档。它新建 `breeze-bench-run-a` 用户目录，采用固定种子、真正的 dda 普通避难者角色与世界，走标准 start_game / do_turn / 游戏输入轮询，提交一次合成的“等待”并验证游戏确实接受了一个玩家动作，才打印 BREEZE_EVAC_OK。first_input_ms 从角色生成后引擎开局到首次输入轮询计时，不包括选世界、捏人、物理显示延迟或真人按键；setup_ms 与 chargen_ms 独立报告。不删除测试目录；脚本应设置超时，并且只将成功标记视为通过。不用此入口时没有合成输入。

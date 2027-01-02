@@ -27,4 +27,9 @@ with tempfile.TemporaryDirectory() as td:
     on = subprocess.run([str(exe)], env={**os.environ, "BREEZE_LOAD_PROFILE": "1"},
                         text=True, capture_output=True, check=True)
     assert "[breeze-perf] test | done |" in on.stderr and "test | TOTAL" in on.stderr
+    for mode in ("legacy", "map", "recipe", "both", "unrecognized"):
+        subprocess.run([str(exe)], env={**os.environ, "BREEZE_DEV_LOAD_PATH": mode},
+                       capture_output=True, check=True)
     print(on.stdout, end="")
+    print("PASS: phase-two ASCII/Unicode/control/empty guards, separate palettes, "
+          "recipe unique/repeated/empty groups, and isolated path switches.")

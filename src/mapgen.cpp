@@ -17,6 +17,8 @@
 #include <unordered_set>
 
 #include "all_enum_values.h"
+#include "breeze_load_timer.h"
+#include "breeze_phase2.h"
 #include "calendar.h"
 #include "cata_assert.h"
 #include "catacharset.h"
@@ -519,7 +521,12 @@ const nested_mapgen &string_id<nested_mapgen>::obj() const
  */
 void calculate_mapgen_weights()   // TODO: rename as it runs jsonfunction setup too
 {
+    breeze_load_timer perf( "mapgen_defs" );
+    if( breeze_phase2::mode().audit ) {
+        breeze_phase2::counts().rows = breeze_phase2::counts().cells = 0;
+    }
     oter_mapgen.setup();
+    perf.mark( "overmap_setup" );
     // Not really calculate weights, but let's keep it here for now
     for( auto &pr : nested_mapgens ) {
         for( const weighted_object<int, std::shared_ptr<mapgen_function_json_nested>> &ptr :
@@ -534,9 +541,11 @@ void calculate_mapgen_weights()   // TODO: rename as it runs jsonfunction setup 
             inp_mngr.pump_events();
         }
     }
+    perf.mark( "nested_update_setup" );
     // Having set up all the mapgens we can now perform a second
     // pass of finalizing their parameters
     oter_mapgen.finalize_parameters();
+    perf.mark( "overmap_parameters" );
     for( auto &pr : nested_mapgens ) {
         for( const weighted_object<int, std::shared_ptr<mapgen_function_json_nested>> &ptr :
              pr.second.funcs() ) {
@@ -549,6 +558,11 @@ void calculate_mapgen_weights()   // TODO: rename as it runs jsonfunction setup 
             ptr->finalize_parameters();
             inp_mngr.pump_events();
         }
+    }
+    perf.mark( "nested_update_parameters" );
+    if( breeze_phase2::mode().audit ) {
+        std::fprintf( stderr, "[breeze-audit] map rows=%llu cells=%llu\n",
+                      breeze_phase2::counts().rows, breeze_phase2::counts().cells );
     }
 }
 
@@ -4247,30 +4261,54 @@ bool mapgen_function_json_base::setup_common( const JsonObject &jo )
                 string_format( "format: rows: must have %d rows, not %d; check mapgensize if applicable",
                                total_size.y, parray.size() ) );
         }
+        struct symbol {
+            map_key key;
+            bool terrain;
+            const mapgen_palette::placing_map::mapped_type *placements;
+        };
+        const auto resolve = [&]( const map_key &key ) {
+            const auto p = format_placings.find( key );
+            return symbol{ key, keys_with_terrain.count( key ) != 0,
+                           p == format_placings.end() ? nullptr : &p->second };
+        };
+        // A palette is fully resolved before its rows and remains immutable for
+        // this loop. Never reuse entries between map definitions or palettes.
+        const auto &opt = breeze_phase2::mode();
+        std::optional<breeze_phase2::ascii_lookup<symbol>> table;
+        if( opt.map ) {
+            table.emplace();
+        }
         for( int c = m_offset.y; c < expected_dim.y; c++ ) {
             const std::string row = parray.get_string( c );
+            const bool ascii = opt.map && breeze_phase2::printable_ascii_row( row );
             std::vector<map_key> row_keys;
-            for( const std::string &key : utf8_display_split( row ) ) {
-                row_keys.emplace_back( key );
+            if( !ascii || opt.audit ) {
+                for( const std::string &key : utf8_display_split( row ) ) {
+                    row_keys.emplace_back( key );
+                }
             }
-            if( row_keys.size() < static_cast<size_t>( expected_dim.x ) ) {
+            const size_t width = ascii ? row.size() : row_keys.size();
+            if( ascii && opt.audit ) {
+                if( row_keys.size() != width ) {
+                    throw std::logic_error( "ASCII reference width mismatch" );
+                }
+                ++breeze_phase2::counts().rows;
+            }
+            if( width < static_cast<size_t>( expected_dim.x ) ) {
                 parray.throw_error(
                     string_format( "  format: row %d must have at least %d columns, not %d",
-                                   c + 1, expected_dim.x, row_keys.size() ) );
+                                   c + 1, expected_dim.x, width ) );
             }
-            if( row_keys.size() != static_cast<size_t>( total_size.x ) ) {
+            if( width != static_cast<size_t>( total_size.x ) ) {
                 parray.throw_error(
                     string_format( "  format: row %d must have %d columns, not %d; check mapgensize if applicable",
-                                   c + 1, total_size.x, row_keys.size() ) );
+                                   c + 1, total_size.x, width ) );
             }
-            for( int i = m_offset.x; i < expected_dim.x; i++ ) {
+            const auto place_cell = [&]( int i, const symbol &s ) {
                 const point p = point( i, c ) - m_offset;
-                const map_key key = row_keys[i];
-                const auto iter_ter = keys_with_terrain.find( key );
-                const auto fpi = format_placings.find( key );
-
-                const bool has_terrain = iter_ter != keys_with_terrain.end();
-                const bool has_placing = fpi != format_placings.end();
+                const map_key &key = s.key;
+                const bool has_terrain = s.terrain;
+                const bool has_placing = s.placements != nullptr;
 
                 if( !has_terrain && !fallback_terrain_exists ) {
                     parray.string_error(
@@ -4292,9 +4330,27 @@ bool mapgen_function_json_base::setup_common( const JsonObject &jo )
                 }
                 if( has_placing ) {
                     jmapgen_place where( p );
-                    for( auto &what : fpi->second ) {
+                    for( const auto &what : *s.placements ) {
                         objects.add( where, what );
                     }
+                }
+            };
+            for( int i = m_offset.x; i < expected_dim.x; ++i ) {
+                if( ascii ) {
+                    const symbol &s = table->get( static_cast<unsigned char>( row[i] ), [&]( char ch ) {
+                        return resolve( map_key( std::string( 1, ch ) ) );
+                    } );
+                    if( opt.audit ) {
+                        const symbol original = resolve( row_keys[i] );
+                        if( s.key.str != original.key.str || s.terrain != original.terrain ||
+                            s.placements != original.placements ) {
+                            throw std::logic_error( "ASCII reference palette mismatch" );
+                        }
+                        ++breeze_phase2::counts().cells;
+                    }
+                    place_cell( i, s );
+                } else {
+                    place_cell( i, resolve( row_keys[i] ) );
                 }
             }
         }

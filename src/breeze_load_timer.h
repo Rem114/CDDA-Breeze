@@ -14,8 +14,14 @@ class breeze_load_timer
     using clock = std::chrono::steady_clock;
     const char *phase_;
     bool enabled_;
+    // The driver is armed only by the explicit fresh-directory test command.
+    inline static unsigned evac_poll_ = 0;
+    inline static clock::time_point evac_origin_{};
+    inline static double evac_first_ms_ = 0;
     clock::time_point start_{};
     clock::time_point last_{};
+    inline static clock::time_point first_input_origin_{};
+    inline static bool first_input_armed_ = false;
 
     static bool requested() {
         static const bool enabled = [] {
@@ -31,6 +37,25 @@ class breeze_load_timer
     }
 
     public:
+        struct evac_test_finished {};
+        static void reset_first_input() { first_input_armed_ = false; }
+        static void begin_evac_probe() {
+            evac_origin_ = clock::now();
+            evac_poll_ = 1;
+        }
+        static double evac_first_input_ms() { return evac_first_ms_; }
+        static bool submit_evac_pause() {
+            if( evac_poll_ == 1 ) {
+                evac_first_ms_ = std::chrono::duration<double, std::milli>( clock::now() - evac_origin_ ).count();
+                evac_poll_ = 2;
+                return true;
+            }
+            if( evac_poll_ == 2 ) {
+                evac_poll_ = 0;
+                throw evac_test_finished{};
+            }
+            return false;
+        }
         explicit breeze_load_timer( const char *phase ) : phase_( phase ), enabled_( requested() ) {
             if( enabled_ ) {
                 start_ = last_ = clock::now();
@@ -41,6 +66,22 @@ class breeze_load_timer
         ~breeze_load_timer() {
             if( enabled_ ) {
                 record( "TOTAL", clock::now() - start_ );
+            }
+        }
+        // Only a successful normal start_game arms this one-shot observation.
+        void expect_first_input() const {
+            if( enabled_ ) {
+                first_input_origin_ = start_;
+                first_input_armed_ = true;
+            }
+        }
+        static void note_first_input() {
+            if( first_input_armed_ ) {
+                first_input_armed_ = false;
+                const auto ms = std::chrono::duration<double, std::milli>(
+                                    clock::now() - first_input_origin_ ).count();
+                std::fprintf( stderr, "[breeze-perf] new_game | first_input_poll | %.3f ms\n", ms );
+                std::fflush( stderr );
             }
         }
         void mark( const char *part ) {

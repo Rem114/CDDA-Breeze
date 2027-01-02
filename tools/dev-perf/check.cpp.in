@@ -2,6 +2,7 @@
 // from the production TU (run.py). The small fixture supplies only their
 // dependencies; the real MSVC application is independently built and smoke-tested.
 #include "breeze_perf_helpers.h"
+#include "breeze_phase2.h"
 #include "breeze_load_timer.h"
 #include <cassert>
 #include <iostream>
@@ -101,7 +102,40 @@ static std::pair<string,int> run(bool old, const Repl &m) {
     string s; for(const auto &x:r.named) s += x.first + x.second.snapshot();
     return {s,r.lookups};
 }
+static void verify_phase2(){
+    using namespace breeze_phase2;
+    assert(printable_ascii_row(" ~!#123ABCabc") && !printable_ascii_row(""));
+    assert(!printable_ascii_row("a\t") && !printable_ascii_row("\x7F") &&
+           !printable_ascii_row("a\xcc\x81") && !printable_ascii_row(u8"宽") &&
+           !printable_ascii_row(std::string("a\0z",3)));
+    struct Def { int value; };
+    ascii_lookup<Def> t1, t2;
+    int calls=0;
+    for(unsigned char c=32;c<=126;++c){
+        for(int i=0;i<3;++i){
+            auto const &v=t1.get(c,[&](char ch){++calls;return Def{int(ch)};});
+            assert(v.value==c);
+        }
+        assert(t2.get(c,[](char ch){return Def{int(ch)*2};}).value==c*2);
+    }
+    assert(calls==95);
+    struct Comp { int type; int count; };
+    using Groups=std::vector<std::vector<Comp>>;
+    assert(simple_components(Groups{}));
+    assert(!simple_components(Groups{{}}));
+    assert(simple_components(Groups{{{1,2},{1,7}}}));
+    assert(simple_components(Groups{{{1,2},{2,3}},{{3,8}}}));
+    assert(!simple_components(Groups{{{1,2}},{{1,3}}}));
+    assert(!simple_components(Groups{{{1,2}}, {}}));
+    assert(!simple_components(Groups{{{1,2},{1,-1}},{{3,0}}}));
+    const auto &settings=mode();
+    const char *env=std::getenv("BREEZE_DEV_LOAD_PATH");
+    const std::string name=env?env:"both";
+    assert(settings.map==(name=="both" || name=="map"));
+    assert(settings.recipe==(name=="both" || name=="recipe"));
+}
 int main(){
+    verify_phase2();
     const auto A=itype_id("A"), B=itype_id("B"), C=itype_id("C");
     const std::vector<Repl> maps = {
         Repl{}, Repl{{A,C}}, Repl{{A,B},{B,B}}, Repl{{A,B},{B,C}}, Repl{{A,B},{B,A}}

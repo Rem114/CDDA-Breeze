@@ -12,7 +12,9 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "breeze_phase2.h"
 #include "cata_assert.h"
+#include <stdexcept>
 #include "cata_utility.h"
 #include "character.h"
 #include "color.h"
@@ -1582,7 +1584,7 @@ deduped_requirement_data::deduped_requirement_data( const requirement_data &in,
         size_t index;
     };
     std::stack<to_check, std::vector<to_check>> pending;
-    pending.push( { in.get_components(), 0 } );
+    // Materialize the work queue only for the general expansion below.
 
     // Make sure the tools are not duplicated.
     requirement_data::alter_tool_comp_vector tools_unique;
@@ -1592,6 +1594,15 @@ deduped_requirement_data::deduped_requirement_data( const requirement_data &in,
         tools_unique.push_back( tools );
     }
 
+    const auto &opt = breeze_phase2::mode();
+    const bool simple = opt.recipe && breeze_phase2::simple_components( in.get_components() );
+    if( simple && !opt.audit ) {
+        // With no item repeated across groups, the legacy path produces exactly
+        // this one alternative, without regrouping, reordering or changing counts.
+        alternatives_.emplace_back( tools_unique, in.get_qualities(), in.get_components() );
+        return;
+    }
+    pending.push( { in.get_components(), 0 } );
     while( !pending.empty() ) {
         to_check next = pending.top();
         pending.pop();
@@ -1659,6 +1670,15 @@ deduped_requirement_data::deduped_requirement_data( const requirement_data &in,
             alternatives_ = { in };
             return;
         }
+    }
+    if( simple && opt.audit ) {
+        if( is_too_complex_ || alternatives_.size() != 1 ||
+            alternatives_.front().get_tools() != tools_unique ||
+            alternatives_.front().get_components() != in.get_components() ||
+            alternatives_.front().get_qualities() != in.get_qualities() ) {
+            throw std::logic_error( "Simple recipe reference expansion mismatch" );
+        }
+        ++breeze_phase2::counts().simple;
     }
 }
 

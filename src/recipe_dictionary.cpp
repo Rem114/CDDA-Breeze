@@ -8,7 +8,11 @@
 #include <unordered_map>
 #include <utility>
 
+#include "breeze_load_timer.h"
+#include "breeze_phase2.h"
 #include "cata_algo.h"
+#include <stdexcept>
+#include <unordered_set>
 #include "cata_utility.h"
 #include "crafting_gui.h"
 #include "debug.h"
@@ -474,10 +478,12 @@ bool recipe_dictionary::is_item_on_loop( const itype_id &i ) const
 
 void recipe_dictionary::finalize_internal( std::map<recipe_id, recipe> &obj )
 {
+    breeze_load_timer perf( &obj == &recipe_dict.recipes ? "craft_recipes" : "uncraft_recipes" );
     for( auto &elem : obj ) {
         elem.second.finalize();
         inp_mngr.pump_events();
     }
+    perf.mark( "finalize_entries" );
     // remove any blacklisted or invalid recipes...
     delete_if( []( const recipe & elem ) {
         if( elem.is_blacklisted() ) {
@@ -496,6 +502,7 @@ void recipe_dictionary::finalize_internal( std::map<recipe_id, recipe> &obj )
 
         return !error.empty();
     } );
+    perf.mark( "filter_entries" );
 }
 
 void recipe_dictionary::find_items_on_loops()
@@ -543,6 +550,11 @@ void recipe_dictionary::find_items_on_loops()
 
 void recipe_dictionary::finalize()
 {
+    breeze_load_timer perf( "recipe_registry" );
+    const auto &opt = breeze_phase2::mode();
+    if( opt.audit ) {
+        breeze_phase2::counts().simple = breeze_phase2::counts().categories = 0;
+    }
     DynamicDataLoader::get_instance().load_deferred( deferred );
 
     // remove abstract recipes
@@ -550,8 +562,11 @@ void recipe_dictionary::finalize()
         return element.abstract;
     } );
 
+    perf.mark( "deferred_and_abstract" );
     finalize_internal( recipe_dict.recipes );
+    perf.mark( "craft" );
     finalize_internal( recipe_dict.uncraft );
+    perf.mark( "uncraft" );
 
     for( const auto &e : recipe_dict.recipes ) {
         const recipe &r = e.second;
@@ -600,25 +615,47 @@ void recipe_dictionary::finalize()
         }
     }
 
-    // Check for nested items without a category to make sure nothing is getting lost
-    for( const auto &rec : recipe_dict.recipes ) {
-        if( rec.second.subcategory == "CSC_*_NESTED" ) {
-            bool found = false;
-            for( const auto &nest : recipe_dict.recipes ) {
-                if( nest.second.is_nested() ) {
-                    if( find( nest.second.nested_category_data.begin(), nest.second.nested_category_data.end(),
-                              rec.first ) != nest.second.nested_category_data.end() ) {
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            if( !found ) {
-                debugmsg( "recipe %s is nested but isn't in a nested group.  It will be impossible to path to by the player.",
-                          rec.first.str() );
+    perf.mark( "books_and_generated_uncraft" );
+    // Keep original warning order and include all nested collections (also
+    // obsolete ones), exactly as the old existence check did.
+    std::unordered_set<recipe_id> nested_members;
+    if( opt.recipe ) {
+        for( const auto &nest : recipe_dict.recipes ) {
+            if( nest.second.is_nested() ) {
+                nested_members.insert( nest.second.nested_category_data.begin(),
+                                       nest.second.nested_category_data.end() );
             }
         }
     }
+    for( const auto &rec : recipe_dict.recipes ) {
+        if( rec.second.subcategory != "CSC_*_NESTED" ) {
+            continue;
+        }
+        bool found = opt.recipe && nested_members.count( rec.first ) != 0;
+        if( !opt.recipe || opt.audit ) {
+            bool original = false;
+            for( const auto &nest : recipe_dict.recipes ) {
+                if( nest.second.is_nested() &&
+                    std::find( nest.second.nested_category_data.begin(), nest.second.nested_category_data.end(),
+                               rec.first ) != nest.second.nested_category_data.end() ) {
+                    original = true;
+                    break;
+                }
+            }
+            if( opt.recipe && opt.audit ) {
+                if( original != found ) {
+                    throw std::logic_error( "Recipe nested membership mismatch" );
+                }
+                ++breeze_phase2::counts().categories;
+            }
+            found = original;
+        }
+        if( !found ) {
+            debugmsg( "recipe %s is nested but isn't in a nested group.  It will be impossible to path to by the player.",
+                      rec.first.str() );
+        }
+    }
+    perf.mark( "nested_membership" );
 
     // Cache auto-learn recipes and blueprints
     for( const auto &e : recipe_dict.recipes ) {
@@ -636,7 +673,13 @@ void recipe_dictionary::finalize()
         }
     }
 
+    perf.mark( "caches" );
     recipe_dict.find_items_on_loops();
+    perf.mark( "food_loops" );
+    if( opt.audit ) {
+        std::fprintf( stderr, "[breeze-audit] recipe simple=%llu categories=%llu\n",
+                      breeze_phase2::counts().simple, breeze_phase2::counts().categories );
+    }
 }
 
 void recipe_dictionary::check_consistency()

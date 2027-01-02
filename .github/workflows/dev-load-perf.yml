@@ -29,6 +29,7 @@ jobs:
             /src/item_group.cpp
             /src/breeze_perf_helpers.h
             /src/breeze_load_timer.h
+            /src/breeze_phase2.h
             /tools/dev-perf/
       - run: python3 tools/dev-perf/run.py
 

@@ -3,6 +3,7 @@
 
 // IWYU pragma: no_include <sys/signal.h>
 #include <clocale>
+#include <chrono>
 #include <algorithm>
 #include <array>
 #include <clocale>
@@ -26,7 +27,10 @@
 
 #include <flatbuffers/util.h>
 
+#include "avatar.h"
+#include "breeze_load_timer.h"
 #include "cached_options.h"
+#include "enums.h"
 #include "cata_path.h"
 #include "color.h"
 #include "compatibility.h"
@@ -211,6 +215,38 @@ extern "C" int SDL_main( int argc, char **argv ) {
 int main( int argc, const char *argv[] )
 {
 #endif
+    // No ordinary launch uses this path. No user-provided absolute/relative
+    // path, existing profile or save is ever accepted as a benchmark target.
+    bool evac_probe = false;
+    std::string evac_dir;
+    unsigned int evac_seed = 0;
+    if( std::find( argv + 1, argv + argc, std::string( "--dev-bench-evac" ) ) != argv + argc ) {
+        if( argc != 4 || std::string( argv[1] ) != "--dev-bench-evac" ) {
+            std::fprintf( stderr, "Usage: --dev-bench-evac RUN_ID POSITIVE_SEED\n" );
+            return 2;
+        }
+        const std::string id = argv[2];
+        const std::string seed_arg = argv[3];
+        const auto is_digit = []( char c ) { return c >= '0' && c <= '9'; };
+        if( id.empty() || id.size() > 40 ||
+            !std::all_of( id.begin(), id.end(), [&]( char c ) {
+                return ( c >= 'a' && c <= 'z' ) || is_digit( c ) || c == '-';
+            } ) || seed_arg.empty() || seed_arg.size() > 9 ||
+            !std::all_of( seed_arg.begin(), seed_arg.end(), is_digit ) ||
+            ( evac_seed = static_cast<unsigned int>( std::strtoul( seed_arg.c_str(), nullptr, 10 ) ) ) == 0 ) {
+            std::fprintf( stderr, "Invalid benchmark ID or seed.\n" );
+            return 2;
+        }
+        evac_dir = "./breeze-bench-" + id;
+        std::error_code ec;
+        if( !fs::is_regular_file( fs::u8path( "BREEZE-BENCH-SANDBOX" ), ec ) ||
+            !fs::create_directory( fs::u8path( evac_dir ), ec ) ) {
+            std::fprintf( stderr, "Refusing benchmark: require marker in CWD and a NEW test directory.\n" );
+            return 2;
+        }
+        evac_dir += '/';
+        evac_probe = true;
+    }
     ordered_static_globals();
     init_crash_handlers();
     reset_floating_point_mode();
@@ -251,6 +287,9 @@ int main( int argc, const char *argv[] )
 #endif
 #endif
 
+    if( evac_probe ) {
+        PATH_INFO::init_user_dir( evac_dir );
+    } else {
 #if defined(__ANDROID__)
     PATH_INFO::init_user_dir( external_storage_path );
 #else
@@ -260,6 +299,7 @@ int main( int argc, const char *argv[] )
     PATH_INFO::init_user_dir( "./" );
 #   endif
 #endif
+    }
     PATH_INFO::set_standard_filenames();
 
     MAP_SHARING::setDefaults();
@@ -399,6 +439,11 @@ int main( int argc, const char *argv[] )
     game_ui::init_ui();
 
     g = std::make_unique<game>();
+    if( evac_probe ) {
+        get_options().get_option( "不再弹出错误信息" ).setValue( "true" );
+        get_options().get_option( "USE_LANG" ).setValue( "en" );
+        set_language();
+    }
 
     // First load and initialize everything that does not
     // depend on the mods.
@@ -467,6 +512,55 @@ int main( int argc, const char *argv[] )
 
     get_help().load();
 
+    if( evac_probe ) {
+        using clock = std::chrono::steady_clock;
+        const auto elapsed_ms = []( const clock::time_point &a, const clock::time_point &b ) {
+            return std::chrono::duration<double, std::milli>( b - a ).count();
+        };
+        try {
+            world_generator->init();
+            WORLD *world = world_generator->make_new_world( std::string( "PerfEvac" ),
+                           std::vector<mod_id>{ mod_id( "dda" ) } );
+            if( !world ) {
+                return 1;
+            }
+            world_generator->set_active_world( world );
+            const auto setup_start = clock::now();
+            g->setup();
+            const auto setup_end = clock::now();
+            rng_set_engine_seed( evac_seed );
+            if( !get_avatar().create( character_type::NOW ) ) {
+                return 1;
+            }
+            const auto create_end = clock::now();
+            rng_set_engine_seed( evac_seed );
+            breeze_load_timer::begin_evac_probe();
+            if( !g->start_game() ) {
+                return 1;
+            }
+            try {
+                const auto ui = g->create_or_get_main_ui_adaptor();
+                while( !do_turn() ) {
+                    // Same engine loop as interactive play, with one synthetic pause.
+                }
+            } catch( const breeze_load_timer::evac_test_finished & ) {
+                const int accepted = g->get_moves_since_last_save();
+                if( accepted < 1 ) {
+                    return 1;
+                }
+                std::printf( "BREEZE_EVAC_OK seed=%u setup_ms=%.3f chargen_ms=%.3f "
+                             "first_input_ms=%.3f accepted=%d local=%d,%d,%d\n",
+                             evac_seed, elapsed_ms( setup_start, setup_end ),
+                             elapsed_ms( setup_end, create_end ), breeze_load_timer::evac_first_input_ms(),
+                             accepted, get_avatar().posx(), get_avatar().posy(), get_avatar().posz() );
+                std::fflush( stdout );
+                exit_handler( 0 );
+            }
+        } catch( const std::exception &err ) {
+            std::fprintf( stderr, "Evac benchmark failed: %s\n", err.what() );
+        }
+        return 1;
+    }
 
 #if defined(__ANDROID__)
 
